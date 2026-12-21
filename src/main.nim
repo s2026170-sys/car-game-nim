@@ -1,4 +1,4 @@
-import std/[dom, math]
+import std/[dom, math, random]
 
 # --- Babylon.js バインディング定義 ---
 type
@@ -51,7 +51,6 @@ proc newStandardMaterial(name: cstring, scene: Scene): StandardMaterial {.import
 
 proc createBox(name: cstring, w, h, d: float, scene: Scene): Mesh {.importjs: "BABYLON.MeshBuilder.CreateBox(#, {width: #, height: #, depth: #}, #)".}
 proc createCylinder(name: cstring, h, dTop, dBot: float, tess: int, scene: Scene): Mesh {.importjs: "BABYLON.MeshBuilder.CreateCylinder(#, {height: #, diameterTop: #, diameterBottom: #, tessellation: #}, #)".}
-proc createSphere(name: cstring, diameter: float, scene: Scene): Mesh {.importjs: "BABYLON.MeshBuilder.CreateSphere(#, {diameter: #}, #)".}
 proc createGround(name: cstring, w, h: float, scene: Scene): Mesh {.importjs: "BABYLON.MeshBuilder.CreateGround(#, {width: #, height: #}, #)".}
 proc importMesh(meshNames, rootUrl, fileName: cstring, scene: Scene, onSuccess: proc(meshes: seq[Mesh])) {.importjs: "BABYLON.SceneLoader.ImportMesh(#, #, #, #, #)".}
 proc cloneMesh(mesh: Mesh, name: cstring, newParent: TransformNode): Mesh {.importjs: "#.clone(#, #)".}
@@ -100,15 +99,17 @@ type
     laneOffset: float
     isWrecked: bool
     wreckTimer: int
-    # 剛体物理演算用パラメータ（並進速度と3軸角速度）
     vx, vy, vz: float
     angVelX, angVelY, angVelZ: float
 
-  Explosion = object
+  Debris = object
     mesh: Mesh
+    vx, vy, vz: float
+    rx, rz: float
     life: int
 
 proc main() =
+  randomize()
   let canvas = document.getElementById("renderCanvas")
   let engine = newEngine(canvas, true)
   let scene = newScene(engine)
@@ -151,10 +152,13 @@ proc main() =
   let pillarMat = newStandardMaterial("pillarMat", scene)
   pillarMat.diffuseColor = newColor3(0.85, 0.85, 0.88)
 
-  let expMat = newStandardMaterial("expMat", scene)
-  expMat.diffuseColor = newColor3(1.0, 0.45, 0.05)
-  expMat.emissiveColor = newColor3(1.0, 0.3, 0.0)
-  expMat.alpha = 0.9
+  # 火花と金属破片のマテリアル（視界を遮らないシャープな発光＆金属色）
+  let sparkMat = newStandardMaterial("sparkMat", scene)
+  sparkMat.diffuseColor = newColor3(1.0, 0.75, 0.1)
+  sparkMat.emissiveColor = newColor3(1.0, 0.55, 0.0)
+
+  let scrapMat = newStandardMaterial("scrapMat", scene)
+  scrapMat.diffuseColor = newColor3(0.25, 0.25, 0.28)
 
   let ground = createGround("ground", 600.0, 600.0, scene)
   ground.material = grassMat
@@ -266,12 +270,13 @@ proc main() =
   var driftCharge = 0
   var boostTimer = 0
   var shakeTimer = 0
+  var hitStopTimer = 0
   var takedowns = 0
 
   var lap = 1
   var elapsedFrames = 0
   var prevPlayerAngle = -0.08
-  var explosions: seq[Explosion] = @[]
+  var debrisList: seq[Debris] = @[]
 
   let speedEl = document.getElementById("speedVal")
   let lapEl = document.getElementById("lapVal")
@@ -283,8 +288,8 @@ proc main() =
   document.body.appendChild(rankEl)
 
   let bannerEl = document.createElement("div")
-  bannerEl.setAttribute("style", "position:absolute; top:25%; left:50%; transform:translate(-50%,-50%); color:#ffaa00; font-size:48px; font-weight:900; text-shadow:3px 3px 10px #ff0000; pointer-events:none; display:none; letter-spacing:2px;")
-  bannerEl.innerText = "TAKEDOWN!! 💥"
+  bannerEl.setAttribute("style", "position:absolute; top:22%; left:50%; transform:translate(-50%,-50%); color:#ffaa00; font-size:46px; font-weight:900; text-shadow:3px 3px 10px #ff0000; pointer-events:none; display:none; letter-spacing:2px;")
+  bannerEl.innerText = "TAKEDOWN!!"
   document.body.appendChild(bannerEl)
   var bannerTimer = 0
 
@@ -305,6 +310,12 @@ proc main() =
   )
 
   engine.runRenderLoop(proc() =
+    # 衝突した瞬間の「0.05秒ヒットストップ（衝撃のタメ）」演出
+    if hitStopTimer > 0:
+      dec hitStopTimer
+      scene.render()
+      return
+
     inc elapsedFrames
     if boostTimer > 0: dec boostTimer
     if shakeTimer > 0: dec shakeTimer
@@ -374,12 +385,9 @@ proc main() =
       lapEl.innerText = cstring($lap)
     prevPlayerAngle = curPlayerAngle
 
-    # ライバルカー更新 ＆ 剛体物理演算に基づく衝突計算
     for i in 0..<rivals.len:
       if rivals[i].isWrecked:
-        # 1. 重力加速度（地球の重力に近い落下速度）
         rivals[i].vy -= 0.038
-        # 2. 空気抵抗による減衰
         rivals[i].vx *= 0.992
         rivals[i].vz *= 0.992
 
@@ -391,19 +399,15 @@ proc main() =
         rivals[i].root.rotation.y += rivals[i].angVelY
         rivals[i].root.rotation.z += rivals[i].angVelZ
 
-        # 3. 地面（アスファルト）との反発・摩擦・転がり計算
         if rivals[i].root.position.y <= 0.0:
           rivals[i].root.position.y = 0.0
           if rivals[i].vy < -0.15:
-            # 地面に叩きつけられて跳ね返る（反発係数 0.45）
             rivals[i].vy = -rivals[i].vy * 0.45
-            # 地面との摩擦で横滑り速度が落ち、代わりに回転（転がり）へ変換される
             rivals[i].vx *= 0.78
             rivals[i].vz *= 0.78
             rivals[i].angVelX *= 0.85
             rivals[i].angVelZ *= 0.85
           else:
-            # 跳ね返りが収まったら地面を滑って摩擦で停止
             rivals[i].vy = 0.0
             rivals[i].vx *= 0.92
             rivals[i].vz *= 0.92
@@ -434,70 +438,88 @@ proc main() =
         rivals[i].root.position.z = rz
         rivals[i].root.rotation.y = arctan2(nrx - rx, nrz - rz)
 
-        # 相手車の現在速度ベクトル
         let rVx = rx - prevRx
         let rVz = rz - prevRz
 
-        # 衝突ベクトル（自機中心 → 相手中心）
         let dx = rx - carX
         let dz = rz - carZ
         let dist = sqrt(dx * dx + dz * dz)
 
         if dist < 4.2 and dist > 0.001:
-          # 衝突面の法線ベクトル（単位ベクトル）
           let nx = dx / dist
           let nz = dz / dist
 
-          # 相対速度ベクトル
           let relVx = pVx - rVx
           let relVz = pVz - rVz
-
-          # 法線方向の衝突スピード（どれだけ強くぶつかったか）
           let impactSpeed = relVx * nx + relVz * nz
 
           if impactSpeed > 0.05:
-            # 1. 運動量保存に基づく弾き飛ばし速度（法線方向 ＋ 元の進行慣性）
-            let restitution = 1.45 # 車両の質量差と反発
+            let restitution = 1.45
             rivals[i].vx = rVx + nx * impactSpeed * restitution + relVx * 0.35
             rivals[i].vz = rVz + nz * impactSpeed * restitution + relVz * 0.35
-
-            # 2. バンパーの角度による「乗り上げ（垂直跳ね上がり）」成分（横からの衝突は低く滑り、斜め追突で浮き上がる）
             rivals[i].vy = min(impactSpeed * 0.42, 0.55)
 
-            # 3. 偏心衝突（重心からのズレ）による角運動量（外積：nx * relVz - nz * relVx）
             let torque = nx * relVz - nz * relVx
-            rivals[i].angVelY = torque * 0.35 # スピン（ヨー回転）
-            rivals[i].angVelZ = -nx * impactSpeed * 0.16 # 横転（ロール）
-            rivals[i].angVelX = nz * impactSpeed * 0.16  # 前転（ピッチ）
+            rivals[i].angVelY = torque * 0.35
+            rivals[i].angVelZ = -nx * impactSpeed * 0.16
+            rivals[i].angVelX = nz * impactSpeed * 0.16
 
             rivals[i].isWrecked = true
             rivals[i].wreckTimer = 180
 
-            # 自機側も作用・反作用の法則で反動（減速＋押し戻し）を受ける！
             carX -= nx * (4.2 - dist)
             carZ -= nz * (4.2 - dist)
             velocity *= 0.86
 
-            let expMesh = createSphere("exp", 2.0, scene)
-            expMesh.position = newVector3(rx, 1.4, rz)
-            expMesh.material = expMat
-            explosions.add(Explosion(mesh: expMesh, life: 18))
+            # 視界を遮らない「飛び散る火花＆金属破片」を24個生成！
+            let hitX = (carX + rx) * 0.5
+            let hitZ = (carZ + rz) * 0.5
+            for p in 0..<24:
+              let isSpark = (p mod 3 != 0)
+              let size = if isSpark: 0.16 else: 0.32
+              let part = createBox(cstring("deb_" & $p), size, size * 0.6, size * 1.8, scene)
+              part.position = newVector3(hitX, 1.0 + rand(0.8), hitZ)
+              part.material = if isSpark: sparkMat else: scrapMat
+              let angleSpread = rand(2.0 * PI)
+              let power = 0.25 + rand(0.65)
+              debrisList.add(Debris(
+                mesh: part,
+                vx: cos(angleSpread) * power + pVx * 0.6,
+                vy: 0.22 + rand(0.45),
+                vz: sin(angleSpread) * power + pVz * 0.6,
+                rx: (rand(1.0) - 0.5) * 0.5,
+                rz: (rand(1.0) - 0.5) * 0.5,
+                life: 35 + rand(20)
+              ))
 
             playCrashSound()
-            shakeTimer = 12
+            hitStopTimer = 3 # 3フレームだけ衝撃のヒットストップ！
+            shakeTimer = 14
             bannerEl.style.display = "block"
             bannerTimer = 55
             inc takedowns
             rankEl.innerHTML = cstring("TAKEDOWNS: <span style='color:#ff5544;'>" & $takedowns & "</span><br><span style='font-size:14px; color:#66ddff;'>SPACE: ニトロ | SHIFT離す: ドリフトターボ</span>")
 
+    # 火花と破片の物理アニメーション（重力落下＋アスファルトバウンド）
     var k = 0
-    while k < explosions.len:
-      dec explosions[k].life
-      let scale = 1.0 + float(18 - explosions[k].life) * 0.30
-      explosions[k].mesh.scaling = newVector3(scale, scale, scale)
-      if explosions[k].life <= 0:
-        explosions[k].mesh.dispose()
-        explosions.delete(k)
+    while k < debrisList.len:
+      dec debrisList[k].life
+      debrisList[k].vy -= 0.028
+      debrisList[k].mesh.position.x += debrisList[k].vx
+      debrisList[k].mesh.position.y += debrisList[k].vy
+      debrisList[k].mesh.position.z += debrisList[k].vz
+      debrisList[k].mesh.rotation.x += debrisList[k].rx
+      debrisList[k].mesh.rotation.z += debrisList[k].rz
+
+      if debrisList[k].mesh.position.y <= 0.1:
+        debrisList[k].mesh.position.y = 0.1
+        debrisList[k].vy = -debrisList[k].vy * 0.5
+        debrisList[k].vx *= 0.8
+        debrisList[k].vz *= 0.8
+
+      if debrisList[k].life <= 0:
+        debrisList[k].mesh.dispose()
+        debrisList.delete(k)
       else:
         inc k
 
