@@ -61,7 +61,6 @@ proc main() =
   let engine = newEngine(canvas, true)
   let scene = newScene(engine)
 
-  # 爽やかな青空
   scene.clearColor = newColor4(0.45, 0.72, 0.95, 1.0)
 
   let camera = newFreeCamera("cam", newVector3(0, 7, -14), scene)
@@ -75,7 +74,6 @@ proc main() =
   let sg = newShadowGenerator(1024, sunLight)
   sg.useBlurExponentialShadowMap = true
 
-  # マテリアル設定
   let grassMat = newStandardMaterial("grassMat", scene)
   grassMat.diffuseColor = newColor3(0.28, 0.48, 0.22)
   grassMat.specularColor = newColor3(0.05, 0.05, 0.05)
@@ -93,16 +91,15 @@ proc main() =
   startMat.diffuseColor = newColor3(1.0, 0.85, 0.1)
   startMat.emissiveColor = newColor3(0.4, 0.3, 0.0)
 
-  # 広大な芝生フィールド
   let ground = createGround("ground", 500.0, 500.0, scene)
   ground.material = grassMat
   ground.receiveShadows = true
 
-  # オーバル（楕円）サーキットコースの生成
-  let trackSegments = 72
-  let radiusX = 90.0
-  let radiusZ = 140.0
-  let roadWidth = 18.0
+  # オーバルサーキット（幅を 24.0 に広げて走りやすく調整）
+  let trackSegments = 80
+  let radiusX = 95.0
+  let radiusZ = 145.0
+  let roadWidth = 24.0
 
   for i in 0..<trackSegments:
     let a1 = (float(i) / float(trackSegments)) * 2.0 * PI
@@ -117,27 +114,24 @@ proc main() =
     let midZ = (z1 + z2) * 0.5
     let dx = x2 - x1
     let dz = z2 - z1
-    let segLen = sqrt(dx*dx + dz*dz) + 1.2
+    let segLen = sqrt(dx*dx + dz*dz) + 1.5
     let segAngle = arctan2(dx, dz)
 
-    # アスファルト路面
     let road = createBox(cstring("road_" & $i), roadWidth, 0.06, segLen, scene)
     road.position = newVector3(midX, 0.03, midZ)
     road.rotation.y = segAngle
     road.material = roadMat
     road.receiveShadows = true
 
-    # 内側・外側の縁石（赤白ストライプ）
     let mat = if i mod 2 == 0: curbRed else: curbWhite
     for side in [-1.0, 1.0]:
       let offset = side * (roadWidth * 0.5 + 0.6)
-      let curb = createBox(cstring("curb_" & $i), 1.2, 0.15, segLen, scene)
-      curb.position = newVector3(midX + cos(segAngle) * offset, 0.075, midZ - sin(segAngle) * offset)
+      let curb = createBox(cstring("curb_" & $i), 1.2, 0.18, segLen, scene)
+      curb.position = newVector3(midX + cos(segAngle) * offset, 0.09, midZ - sin(segAngle) * offset)
       curb.rotation.y = segAngle
       curb.material = mat
 
-  # スタート・ゴールライン（X = radiusX, Z = 0 付近）
-  let startLine = createBox("startLine", roadWidth, 0.08, 2.0, scene)
+  let startLine = createBox("startLine", roadWidth, 0.08, 2.5, scene)
   startLine.position = newVector3(radiusX, 0.04, 0.0)
   startLine.material = startMat
 
@@ -145,9 +139,10 @@ proc main() =
   let carRoot = newTransformNode("carRoot", scene)
   let carHolder = newTransformNode("carHolder", scene)
   carHolder.parent = carRoot
-  # モデルのサイズと向きを調整
+  # 埋まり防止のため高さを 0.65 に上げ、向きを 0.0（後ろ姿が見える正面向き）に修正！
+  carHolder.position = newVector3(0.0, 0.65, 0.0)
   carHolder.scaling = newVector3(1.5, 1.5, 1.5)
-  carHolder.rotation.y = PI # もし前後逆なら 0.0 や PI/2.0 に変更
+  carHolder.rotation.y = 0.0
 
   importMesh("", "./", "car.glb", scene, proc(meshes: seq[Mesh]) =
     if meshes.len > 0:
@@ -156,14 +151,13 @@ proc main() =
         sg.addShadowCaster(m, true)
   )
 
-  # 車両の初期位置（スタートラインの手前）
+  # 車両の初期位置
   var carX = radiusX
   var carZ = -10.0
-  var carAngle = 0.0 # 北（+Z方向）向き
+  var carAngle = 0.0
   var velocity = 0.0
   var steerAngle = 0.0
 
-  # ラップ計測用変数
   var lap = 1
   var elapsedFrames = 0
   var passedHalfway = false
@@ -171,6 +165,12 @@ proc main() =
   let speedEl = document.getElementById("speedVal")
   let lapEl = document.getElementById("lapVal")
   let timeEl = document.getElementById("timeVal")
+
+  # コースアウト警告用の表示要素を動的生成
+  let warnEl = document.createElement("div")
+  warnEl.setAttribute("style", "position:absolute; top:35%; left:50%; transform:translate(-50%,-50%); color:#ff3333; font-size:36px; font-weight:bold; text-shadow:2px 2px 6px black; pointer-events:none; display:none;")
+  warnEl.innerText = "OFF TRACK! (脱線中)"
+  document.body.appendChild(warnEl)
 
   var keys: array[256, bool]
   window.addEventListener("keydown", proc(e: Event) =
@@ -185,52 +185,74 @@ proc main() =
   engine.runRenderLoop(proc() =
     inc elapsedFrames
 
-    # アクセル・ブレーキ（W: 87, S: 83）
-    let isDrifting = keys[16] # Shiftキー
-    if keys[87]:
-      velocity += 0.025
-    elif keys[83]:
-      velocity -= 0.035
+    # Rキー（82）でいつでもコース中央へリセット復帰
+    if keys[82]:
+      let angleOnTrack = arctan2(carZ / radiusZ, carX / radiusX)
+      carX = cos(angleOnTrack) * radiusX
+      carZ = sin(angleOnTrack) * radiusZ
+      carAngle = arctan2(-sin(angleOnTrack) * radiusX, cos(angleOnTrack) * radiusZ)
+      velocity = 0.0
+
+    # コース内外（脱線）判定：楕円上の距離を計算
+    let normX = carX / radiusX
+    let normZ = carZ / radiusZ
+    let distFromCenter = sqrt(normX * normX + normZ * normZ)
+    # 楕円の中心線からのズレ（おおよそ 1.0 ± 0.11 以内ならアスファルト上）
+    let isOffTrack = abs(distFromCenter - 1.0) > 0.11
+
+    if isOffTrack:
+      warnEl.style.display = "block"
     else:
-      # 自然減速（エンジンブレーキ）
+      warnEl.style.display = "none"
+
+    # アクセル・ブレーキ（W: 87, S: 83）
+    let isDrifting = keys[16]
+    if keys[87]:
+      velocity += 0.022
+    elif keys[83]:
+      velocity -= 0.032
+    else:
       velocity *= 0.985
 
-    # 最高速度制限
-    let maxSpeed = if isDrifting: 1.15 else: 1.35
+    # 最高速度（コースアウト時は芝生の抵抗でスピードダウン！）
+    var maxSpeed = if isDrifting: 0.95 else: 1.15
+    if isOffTrack:
+      maxSpeed = 0.42
+      velocity *= 0.96 # 芝生ブレーキ
+
     if velocity > maxSpeed: velocity = maxSpeed
-    if velocity < -0.45: velocity = -0.45
+    if velocity < -0.4: velocity = -0.4
 
     # ステアリング（A: 65, D: 68）
     var targetSteer = 0.0
     if keys[65]: targetSteer = -1.0
     if keys[68]: targetSteer = 1.0
-    steerAngle += (targetSteer - steerAngle) * 0.15
+    steerAngle += (targetSteer - steerAngle) * 0.18
 
-    # 車が動いている時だけハンドルが効く（バック時は逆転）
-    let turnRate = if isDrifting: 0.038 else: 0.026
+    # 曲がりやすさを向上（コーナリング性能アップ）
+    let turnRate = if isDrifting: 0.044 else: 0.032
     if abs(velocity) > 0.01:
       let dir = if velocity >= 0: 1.0 else: -1.0
-      carAngle += steerAngle * turnRate * dir * min(abs(velocity) * 2.0, 1.0)
+      carAngle += steerAngle * turnRate * dir * min(abs(velocity) * 2.5, 1.0)
 
-    # 座標更新
     carX += sin(carAngle) * velocity
     carZ += cos(carAngle) * velocity
 
     carRoot.position.x = carX
     carRoot.position.z = carZ
     carRoot.rotation.y = carAngle
-    # ドリフト時は車体が少し横滑りする演出
-    carHolder.rotation.y = PI + (if isDrifting: steerAngle * 0.22 else: 0.0)
+    # ベース向きを 0.0 に修正
+    carHolder.rotation.y = (if isDrifting: steerAngle * 0.22 else: 0.0)
 
     # 中間地点とゴールライン通過判定
     if carX < -radiusX * 0.5:
       passedHalfway = true
-    if passedHalfway and carX > 0.0 and carZ >= 0.0 and carZ < 15.0:
+    if passedHalfway and carX > 0.0 and carZ >= 0.0 and carZ < 20.0:
       inc lap
       passedHalfway = false
       lapEl.innerText = cstring($lap)
 
-    # HUD（スピードメーター・タイム）更新
+    # HUD更新
     let kmh = int(abs(velocity) * 140.0)
     speedEl.innerText = cstring($kmh)
     let sec = float(elapsedFrames div 6) / 10.0
