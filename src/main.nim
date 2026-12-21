@@ -62,7 +62,6 @@ proc render(scene: Scene) {.importjs: "#.render()".}
 proc runRenderLoop(engine: Engine, fn: proc()) {.importjs: "#.runRenderLoop(#)".}
 proc dispose(mesh: Mesh) {.importjs: "#.dispose()".}
 
-# Web Audio API 簡易サウンド再生（外部ファイル不要）
 proc playCrashSound() {.importjs: """
   try {
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -101,8 +100,9 @@ type
     laneOffset: float
     isWrecked: bool
     wreckTimer: int
-    vy, vx, vz: float
-    spinX, spinZ: float
+    # 剛体物理演算用パラメータ（並進速度と3軸角速度）
+    vx, vy, vz: float
+    angVelX, angVelY, angVelZ: float
 
   Explosion = object
     mesh: Mesh
@@ -160,7 +160,6 @@ proc main() =
   ground.material = grassMat
   ground.receiveShadows = true
 
-  # サーキット構築
   let trackSegments = 80
   let radiusX = 95.0
   let radiusZ = 145.0
@@ -197,7 +196,6 @@ proc main() =
       curb.rotation.y = segAngle
       curb.material = mat
 
-    # 16セグメントごとに「加速ブーストパネル」を路面に設置！
     if i mod 16 == 8:
       let pad = createBox(cstring("pad_" & $i), 6.0, 0.12, 8.0, scene)
       pad.position = newVector3(midX, 0.06, midZ)
@@ -221,7 +219,6 @@ proc main() =
   gateTop.material = curbRed
   sg.addShadowCaster(gateTop, true)
 
-  # 自機（Range Rover）：完璧な接地高さ 1.38
   let carRoot = newTransformNode("carRoot", scene)
   let carHolder = newTransformNode("carHolder", scene)
   carHolder.parent = carRoot
@@ -261,7 +258,6 @@ proc main() =
         sg.addShadowCaster(cloned, true)
   )
 
-  # 車両ステータス
   var carX = radiusX - 4.0
   var carZ = -12.0
   var carAngle = 0.0
@@ -281,13 +277,11 @@ proc main() =
   let lapEl = document.getElementById("lapVal")
   let timeEl = document.getElementById("timeVal")
 
-  # 撃破数・ニトロUIを右上に配置
   let rankEl = document.createElement("div")
   rankEl.setAttribute("style", "position:absolute; top:20px; right:25px; color:#ffffff; background:rgba(0,0,0,0.65); padding:14px 24px; border-radius:12px; font-size:28px; font-weight:bold; pointer-events:none; text-align:right;")
   rankEl.innerHTML = "TAKEDOWNS: <span style='color:#ff5544;'>0</span><br><span style='font-size:14px; color:#66ddff;'>SPACE: ニトロ | SHIFT離す: ドリフトターボ</span>"
   document.body.appendChild(rankEl)
 
-  # テイクダウン（破壊）演出テキスト
   let bannerEl = document.createElement("div")
   bannerEl.setAttribute("style", "position:absolute; top:25%; left:50%; transform:translate(-50%,-50%); color:#ffaa00; font-size:48px; font-weight:900; text-shadow:3px 3px 10px #ff0000; pointer-events:none; display:none; letter-spacing:2px;")
   bannerEl.innerText = "TAKEDOWN!! 💥"
@@ -302,7 +296,6 @@ proc main() =
   window.addEventListener("keyup", proc(e: Event) =
     let ke = cast[KeyboardEvent](e)
     if ke.keyCode < 256:
-      # Shiftキー（16）を離した瞬間にドリフトチャージが溜まっていればミニターボ発動！
       if ke.keyCode == 16 and driftCharge > 25:
         boostTimer = 45
         playBoostSound()
@@ -319,7 +312,6 @@ proc main() =
       dec bannerTimer
       if bannerTimer == 0: bannerEl.style.display = "none"
 
-    # Rキーでコース中央へ復帰
     if keys[82]:
       let angleOnTrack = arctan2(carZ / radiusZ, carX / radiusX)
       carX = cos(angleOnTrack) * radiusX
@@ -327,7 +319,6 @@ proc main() =
       carAngle = arctan2(-sin(angleOnTrack) * radiusX, cos(angleOnTrack) * radiusZ)
       velocity = 0.0
 
-    # ブーストパネルを踏んだ判定
     for pad in boostPads:
       let dx = carX - pad.x
       let dz = carZ - pad.z
@@ -335,12 +326,10 @@ proc main() =
         boostTimer = 50
         playBoostSound()
 
-    # スペースキー（32）でニトロ発動
     if keys[32] and boostTimer == 0 and velocity > 0.3:
       boostTimer = 35
       playBoostSound()
 
-    # アクセル・ブレーキ（W / 上矢印, S / 下矢印）
     let isAccel = keys[87] or keys[38]
     let isBrake = keys[83] or keys[40]
     let isLeft = keys[65] or keys[37]
@@ -356,12 +345,10 @@ proc main() =
     else:
       velocity *= 0.982
 
-    # 最高速度（ブースト中は爆速！）
     let maxSpeed = if boostTimer > 0: 1.75 elif isDrifting: 1.10 else: 1.28
     if velocity > maxSpeed: velocity = maxSpeed
     if velocity < -0.45: velocity = -0.45
 
-    # 本家レースゲーム風のダイレクトなステアリング応答
     var targetSteer = 0.0
     if isLeft: targetSteer = -1.0
     if isRight: targetSteer = 1.0
@@ -375,10 +362,11 @@ proc main() =
       let dir = if velocity >= 0: 1.0 else: -1.0
       carAngle += steerAngle * turnRate * dir * min(abs(velocity) * 2.2, 1.0)
 
-    carX += sin(carAngle) * velocity
-    carZ += cos(carAngle) * velocity
+    let pVx = sin(carAngle) * velocity
+    let pVz = cos(carAngle) * velocity
+    carX += pVx
+    carZ += pVz
 
-    # ラップ判定
     var curPlayerAngle = arctan2(carZ / radiusZ, carX / radiusX)
     if curPlayerAngle < 0.0: curPlayerAngle += 2.0 * PI
     if prevPlayerAngle > 5.0 and curPlayerAngle < 1.0:
@@ -386,30 +374,54 @@ proc main() =
       lapEl.innerText = cstring($lap)
     prevPlayerAngle = curPlayerAngle
 
-    # ライバルカーの更新＆体当たり破壊（テイクダウン）判定
+    # ライバルカー更新 ＆ 剛体物理演算に基づく衝突計算
     for i in 0..<rivals.len:
       if rivals[i].isWrecked:
-        # 吹き飛んで空中で回転するクラッシュ物理演算！
+        # 1. 重力加速度（地球の重力に近い落下速度）
+        rivals[i].vy -= 0.038
+        # 2. 空気抵抗による減衰
+        rivals[i].vx *= 0.992
+        rivals[i].vz *= 0.992
+
         rivals[i].root.position.x += rivals[i].vx
         rivals[i].root.position.y += rivals[i].vy
         rivals[i].root.position.z += rivals[i].vz
-        rivals[i].vy -= 0.045 # 重力
-        rivals[i].root.rotation.x += rivals[i].spinX
-        rivals[i].root.rotation.z += rivals[i].spinZ
 
-        if rivals[i].root.position.y < 0.0:
+        rivals[i].root.rotation.x += rivals[i].angVelX
+        rivals[i].root.rotation.y += rivals[i].angVelY
+        rivals[i].root.rotation.z += rivals[i].angVelZ
+
+        # 3. 地面（アスファルト）との反発・摩擦・転がり計算
+        if rivals[i].root.position.y <= 0.0:
           rivals[i].root.position.y = 0.0
-          rivals[i].vy *= -0.4
+          if rivals[i].vy < -0.15:
+            # 地面に叩きつけられて跳ね返る（反発係数 0.45）
+            rivals[i].vy = -rivals[i].vy * 0.45
+            # 地面との摩擦で横滑り速度が落ち、代わりに回転（転がり）へ変換される
+            rivals[i].vx *= 0.78
+            rivals[i].vz *= 0.78
+            rivals[i].angVelX *= 0.85
+            rivals[i].angVelZ *= 0.85
+          else:
+            # 跳ね返りが収まったら地面を滑って摩擦で停止
+            rivals[i].vy = 0.0
+            rivals[i].vx *= 0.92
+            rivals[i].vz *= 0.92
+            rivals[i].angVelX *= 0.80
+            rivals[i].angVelY *= 0.88
+            rivals[i].angVelZ *= 0.80
 
         dec rivals[i].wreckTimer
         if rivals[i].wreckTimer <= 0:
-          # 前方にリスポーン復活
           rivals[i].isWrecked = false
           rivals[i].trackAngle = curPlayerAngle + 0.35
           rivals[i].root.position.y = 0.0
           rivals[i].root.rotation.x = 0.0
           rivals[i].root.rotation.z = 0.0
       else:
+        let prevRx = rivals[i].root.position.x
+        let prevRz = rivals[i].root.position.z
+
         rivals[i].trackAngle += rivals[i].baseSpeed
         let a = rivals[i].trackAngle
         let nextA = a + 0.02
@@ -422,40 +434,66 @@ proc main() =
         rivals[i].root.position.z = rz
         rivals[i].root.rotation.y = arctan2(nrx - rx, nrz - rz)
 
-        # 衝突（体当たり破壊）判定！
+        # 相手車の現在速度ベクトル
+        let rVx = rx - prevRx
+        let rVz = rz - prevRz
+
+        # 衝突ベクトル（自機中心 → 相手中心）
         let dx = rx - carX
         let dz = rz - carZ
         let dist = sqrt(dx * dx + dz * dz)
-        if dist < 4.2:
-          # ライバルカーを空高く吹き飛ばして破壊！
-          rivals[i].isWrecked = true
-          rivals[i].wreckTimer = 150
-          rivals[i].vy = 0.95
-          rivals[i].vx = sin(carAngle) * 1.4 + (dx * 0.2)
-          rivals[i].vz = cos(carAngle) * 1.4 + (dz * 0.2)
-          rivals[i].spinX = 0.18
-          rivals[i].spinZ = 0.22
 
-          # 大爆発エフェクト＆カメラシェイク＆効果音
-          let expMesh = createSphere("exp", 2.5, scene)
-          expMesh.position = newVector3(rx, 1.5, rz)
-          expMesh.material = expMat
-          explosions.add(Explosion(mesh: expMesh, life: 20))
+        if dist < 4.2 and dist > 0.001:
+          # 衝突面の法線ベクトル（単位ベクトル）
+          let nx = dx / dist
+          let nz = dz / dist
 
-          playCrashSound()
-          shakeTimer = 14
-          bannerEl.style.display = "block"
-          bannerTimer = 60
-          inc takedowns
-          rankEl.innerHTML = cstring("TAKEDOWNS: <span style='color:#ff5544;'>" & $takedowns & "</span><br><span style='font-size:14px; color:#66ddff;'>SPACE: ニトロ | SHIFT離す: ドリフトターボ</span>")
-          # 体当たり成功ボーナスで少し加速！
-          velocity = max(velocity, 1.25)
+          # 相対速度ベクトル
+          let relVx = pVx - rVx
+          let relVz = pVz - rVz
 
-    # 爆発アニメーション
+          # 法線方向の衝突スピード（どれだけ強くぶつかったか）
+          let impactSpeed = relVx * nx + relVz * nz
+
+          if impactSpeed > 0.05:
+            # 1. 運動量保存に基づく弾き飛ばし速度（法線方向 ＋ 元の進行慣性）
+            let restitution = 1.45 # 車両の質量差と反発
+            rivals[i].vx = rVx + nx * impactSpeed * restitution + relVx * 0.35
+            rivals[i].vz = rVz + nz * impactSpeed * restitution + relVz * 0.35
+
+            # 2. バンパーの角度による「乗り上げ（垂直跳ね上がり）」成分（横からの衝突は低く滑り、斜め追突で浮き上がる）
+            rivals[i].vy = min(impactSpeed * 0.42, 0.55)
+
+            # 3. 偏心衝突（重心からのズレ）による角運動量（外積：nx * relVz - nz * relVx）
+            let torque = nx * relVz - nz * relVx
+            rivals[i].angVelY = torque * 0.35 # スピン（ヨー回転）
+            rivals[i].angVelZ = -nx * impactSpeed * 0.16 # 横転（ロール）
+            rivals[i].angVelX = nz * impactSpeed * 0.16  # 前転（ピッチ）
+
+            rivals[i].isWrecked = true
+            rivals[i].wreckTimer = 180
+
+            # 自機側も作用・反作用の法則で反動（減速＋押し戻し）を受ける！
+            carX -= nx * (4.2 - dist)
+            carZ -= nz * (4.2 - dist)
+            velocity *= 0.86
+
+            let expMesh = createSphere("exp", 2.0, scene)
+            expMesh.position = newVector3(rx, 1.4, rz)
+            expMesh.material = expMat
+            explosions.add(Explosion(mesh: expMesh, life: 18))
+
+            playCrashSound()
+            shakeTimer = 12
+            bannerEl.style.display = "block"
+            bannerTimer = 55
+            inc takedowns
+            rankEl.innerHTML = cstring("TAKEDOWNS: <span style='color:#ff5544;'>" & $takedowns & "</span><br><span style='font-size:14px; color:#66ddff;'>SPACE: ニトロ | SHIFT離す: ドリフトターボ</span>")
+
     var k = 0
     while k < explosions.len:
       dec explosions[k].life
-      let scale = 1.0 + float(20 - explosions[k].life) * 0.35
+      let scale = 1.0 + float(18 - explosions[k].life) * 0.30
       explosions[k].mesh.scaling = newVector3(scale, scale, scale)
       if explosions[k].life <= 0:
         explosions[k].mesh.dispose()
@@ -468,13 +506,11 @@ proc main() =
     carRoot.rotation.y = carAngle
     carHolder.rotation.y = (if isDrifting: steerAngle * 0.28 else: 0.0)
 
-    # HUD更新
     let kmh = int(abs(velocity) * 150.0)
     speedEl.innerText = cstring($kmh)
     let sec = float(elapsedFrames div 6) / 10.0
     timeEl.innerText = cstring($sec)
 
-    # スピードに応じてカメラ画角（FOV）が広がる爽快スピード演出＋衝突時の画面揺れ
     let targetFov = if boostTimer > 0: 1.05 else: 0.82 + abs(velocity) * 0.10
     camera.fov += (targetFov - camera.fov) * 0.15
 
