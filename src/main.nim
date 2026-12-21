@@ -62,9 +62,9 @@ proc runRenderLoop(engine: Engine, fn: proc()) {.importjs: "#.runRenderLoop(#)".
 type
   RivalCar = object
     root: TransformNode
-    trackAngle: float   # コース上の周回角度（ラジアン）
-    baseSpeed: float    # 基本スピード
-    laneOffset: float   # コース中央からの左右ズレ（イン・アウト）
+    trackAngle: float
+    baseSpeed: float
+    laneOffset: float
     lap: int
     totalProgress: float
 
@@ -75,7 +75,7 @@ proc main() =
 
   scene.clearColor = newColor4(0.45, 0.72, 0.95, 1.0)
 
-  let camera = newFreeCamera("cam", newVector3(0, 7, -14), scene)
+  let camera = newFreeCamera("cam", newVector3(0, 3.4, -11.5), scene)
   let hemiLight = newHemisphericLight("hemi", newVector3(0, 1, 0), scene)
   hemiLight.intensity = 0.8
 
@@ -302,7 +302,7 @@ proc main() =
       inc lap
       lapEl.innerText = cstring($lap)
     elif prevPlayerAngle < 1.0 and curPlayerAngle > 5.0:
-      dec lap
+      if lap > 1: dec lap
       lapEl.innerText = cstring($lap)
     prevPlayerAngle = curPlayerAngle
 
@@ -356,11 +356,11 @@ proc main() =
     let sec = float(elapsedFrames div 6) / 10.0
     timeEl.innerText = cstring($sec)
 
-    # カメラを少し引いて車全体とライバルが見渡せるアングルに調整
-    camera.position.x = carX - sin(carAngle) * 15.5
-    camera.position.z = carZ - cos(carAngle) * 15.5
-    camera.position.y = 6.2
-    camera.setTarget(newVector3(carX + sin(carAngle) * 8.0, 1.5, carZ + cos(carAngle) * 8.0))
+    # 地上スレスレの迫力あるレーシングカメラ（見下ろし角度を低く調整）
+    camera.position.x = carX - sin(carAngle) * 11.5
+    camera.position.z = carZ - cos(carAngle) * 11.5
+    camera.position.y = 3.4
+    camera.setTarget(newVector3(carX + sin(carAngle) * 14.0, 2.0, carZ + cos(carAngle) * 14.0))
 
     scene.render()
   )
