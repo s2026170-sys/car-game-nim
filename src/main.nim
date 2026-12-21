@@ -91,9 +91,13 @@ proc playBoostSound() {.importjs: """
 """.}
 
 type
+  TrackNode = object
+    x, y, z: float
+    yaw, pitch: float
+
   RivalCar = object
     root: TransformNode
-    trackAngle: float
+    progress: float # 0.0 〜 float(trackSegments)
     baseSpeed: float
     laneOffset: float
     isWrecked: bool
@@ -107,19 +111,11 @@ type
     rx, rz: float
     life: int
 
-# 山岳地形の高さ関数（山登り・ダウンヒル・うねりを生成）
-proc getTerrainHeight(x, z: float): float =
-  # Z座標が大きい（北側）ほど高い山頂になり、さらにS字のうねり（sin/cos）を持つ山岳地形
-  let mountainSlope = max(0.0, (z + 120.0) * 0.14)
-  let ridge = sin(x * 0.025) * 6.0 + cos(z * 0.02) * 5.0
-  result = max(0.0, mountainSlope + ridge)
-
-# 路面傾斜（ピッチ・ロール）を計算するヘルパー
-proc getGroundPitch(x, z, angle: float): float =
-  let step = 1.5
-  let hFront = getTerrainHeight(x + sin(angle) * step, z + cos(angle) * step)
-  let hBack = getTerrainHeight(x - sin(angle) * step, z - cos(angle) * step)
-  result = -arctan2(hFront - hBack, step * 2.0)
+# 滑らかな山岳標高関数
+proc getMountainHeight(x, z: float): float =
+  let climb = max(0.0, (z + 140.0) * 0.13)
+  let wave = sin(x * 0.02) * 4.0 + cos(z * 0.018) * 4.0
+  result = max(0.0, climb + wave)
 
 proc main() =
   randomize()
@@ -135,7 +131,7 @@ proc main() =
   hemiLight.intensity = 0.85
 
   let sunLight = newDirectionalLight("sun", newVector3(-0.5, -1.0, 0.5), scene)
-  sunLight.position = newVector3(80, 140, -80)
+  sunLight.position = newVector3(80, 160, -80)
   sunLight.intensity = 0.9
 
   let sg = newShadowGenerator(1024, sunLight)
@@ -145,14 +141,14 @@ proc main() =
   grassMat.diffuseColor = newColor3(0.24, 0.45, 0.18)
   grassMat.specularColor = newColor3(0.05, 0.05, 0.05)
 
-  let mountainMat = newStandardMaterial("mountainMat", scene)
-  mountainMat.diffuseColor = newColor3(0.32, 0.48, 0.24)
+  let hillMat = newStandardMaterial("hillMat", scene)
+  hillMat.diffuseColor = newColor3(0.30, 0.47, 0.22)
 
   let roadMat = newStandardMaterial("roadMat", scene)
   roadMat.diffuseColor = newColor3(0.20, 0.21, 0.23)
 
   let railMat = newStandardMaterial("railMat", scene)
-  railMat.diffuseColor = newColor3(0.82, 0.84, 0.88)
+  railMat.diffuseColor = newColor3(0.84, 0.86, 0.90)
   railMat.specularColor = newColor3(0.6, 0.6, 0.6)
 
   let postMat = newStandardMaterial("postMat", scene)
@@ -173,100 +169,111 @@ proc main() =
   let scrapMat = newStandardMaterial("scrapMat", scene)
   scrapMat.diffuseColor = newColor3(0.25, 0.25, 0.28)
 
-  # ベース地面と山岳ブロック群（高低差のある山肌をタイル状に構築）
-  let baseGround = createGround("baseGround", 700.0, 700.0, scene)
-  baseGround.position.y = -0.5
+  let baseGround = createGround("baseGround", 800.0, 800.0, scene)
+  baseGround.position.y = -0.2
   baseGround.material = grassMat
 
-  for gx in -12..12:
-    for gz in -12..12:
-      let wx = float(gx) * 24.0
-      let wz = float(gz) * 24.0
-      let h = getTerrainHeight(wx, wz)
-      if h > 0.5:
-        let hillBlock = createBox(cstring("hill_" & $gx & "_" & $gz), 25.5, h + 2.0, 25.5, scene)
-        hillBlock.position = newVector3(wx, (h - 2.0) * 0.5, wz)
-        hillBlock.material = mountainMat
-        hillBlock.receiveShadows = true
-
-  # 山岳ワインディング峠コース ＋ 金属ガードレール構築
-  let trackSegments = 100
-  let radiusX = 105.0
-  let radiusZ = 155.0
-  let roadWidth = 24.0
-  var boostPads: seq[Vector3] = @[]
+  # 1. まずコースの全ウェイポイント（120分割）を正確に生成
+  let trackSegments = 120
+  let radiusX = 110.0
+  let radiusZ = 160.0
+  let roadWidth = 25.0
+  var track: seq[TrackNode] = @[]
 
   for i in 0..<trackSegments:
-    let a1 = (float(i) / float(trackSegments)) * 2.0 * PI
-    let a2 = (float(i + 1) / float(trackSegments)) * 2.0 * PI
+    let a = (float(i) / float(trackSegments)) * 2.0 * PI
+    let x = cos(a) * radiusX + sin(a * 2.0) * 22.0
+    let z = sin(a) * radiusZ
+    let y = getMountainHeight(x, z)
+    track.add(TrackNode(x: x, y: y, z: z))
 
-    # コース形状にS字ワインディング（うねり）を追加
-    let x1 = cos(a1) * radiusX + sin(a1 * 3.0) * 18.0
-    let z1 = sin(a1) * radiusZ
-    let y1 = getTerrainHeight(x1, z1)
+  # 各ノードの向き（yaw）と勾配（pitch）を計算
+  for i in 0..<trackSegments:
+    let nextIdx = (i + 1) mod trackSegments
+    let dx = track[nextIdx].x - track[i].x
+    let dy = track[nextIdx].y - track[i].y
+    let dz = track[nextIdx].z - track[i].z
+    let horiz = sqrt(dx*dx + dz*dz)
+    track[i].yaw = arctan2(dx, dz)
+    track[i].pitch = -arctan2(dy, horiz)
 
-    let x2 = cos(a2) * radiusX + sin(a2 * 3.0) * 18.0
-    let z2 = sin(a2) * radiusZ
-    let y2 = getTerrainHeight(x2, z2)
+  # 2. コース路面と金属ガードレールを構築（絶対に途切れない設計）
+  var boostPads: seq[Vector3] = @[]
+  for i in 0..<trackSegments:
+    let nextIdx = (i + 1) mod trackSegments
+    let midX = (track[i].x + track[nextIdx].x) * 0.5
+    let midY = (track[i].y + track[nextIdx].y) * 0.5
+    let midZ = (track[i].z + track[nextIdx].z) * 0.5
 
-    let midX = (x1 + x2) * 0.5
-    let midY = (y1 + y2) * 0.5
-    let midZ = (z1 + z2) * 0.5
+    let dx = track[nextIdx].x - track[i].x
+    let dy = track[nextIdx].y - track[i].y
+    let dz = track[nextIdx].z - track[i].z
+    let horiz = sqrt(dx*dx + dz*dz)
+    let segLen = sqrt(horiz*horiz + dy*dy) + 1.8
+    let yaw = track[i].yaw
+    let pitch = track[i].pitch
 
-    let dx = x2 - x1
-    let dy = y2 - y1
-    let dz = z2 - z1
-    let horizLen = sqrt(dx*dx + dz*dz)
-    let segLen = sqrt(horizLen*horizLen + dy*dy) + 1.8
-    let segYaw = arctan2(dx, dz)
-    let segPitch = -arctan2(dy, horizLen)
-
-    # 勾配付きアスファルト路面（下に盛土の土台をつけて浮きを防止）
-    let road = createBox(cstring("road_" & $i), roadWidth, 0.4, segLen, scene)
-    road.position = newVector3(midX, midY + 0.05, midZ)
-    road.rotation.y = segYaw
-    road.rotation.x = segPitch
+    # 路面
+    let road = createBox(cstring("road_" & $i), roadWidth, 0.5, segLen, scene)
+    road.position = newVector3(midX, midY, midZ)
+    road.rotation.y = yaw
+    road.rotation.x = pitch
     road.material = roadMat
     road.receiveShadows = true
 
-    if midY > 0.2:
-      let embankment = createBox(cstring("emb_" & $i), roadWidth + 2.0, midY + 1.0, segLen, scene)
-      embankment.position = newVector3(midX, (midY - 1.0) * 0.5, midZ)
-      embankment.rotation.y = segYaw
-      embankment.material = mountainMat
+    # 路面の真下の山肌盛土（路面より 0.3m 下に配置して突き破りを完全防止）
+    if midY > 0.3:
+      let emb = createBox(cstring("emb_" & $i), roadWidth + 3.0, midY, segLen, scene)
+      emb.position = newVector3(midX, midY * 0.5 - 0.3, midZ)
+      emb.rotation.y = yaw
+      emb.material = hillMat
 
-    # 両サイドの金属ガードレール（支柱＋ビーム）
+    # 両サイドの金属ガードレール
     for side in [-1.0, 1.0]:
-      let offset = side * (roadWidth * 0.5 + 0.4)
-      let gx = midX + cos(segYaw) * offset
-      let gz = midZ - sin(segYaw) * offset
+      let offset = side * (roadWidth * 0.5 + 0.3)
+      let gx = midX + cos(yaw) * offset
+      let gz = midZ - sin(yaw) * offset
 
-      # ガードレール横ビーム（シルバー金属）
       let beam = createBox(cstring("rail_" & $i), 0.35, 0.55, segLen, scene)
       beam.position = newVector3(gx, midY + 0.85, gz)
-      beam.rotation.y = segYaw
-      beam.rotation.x = segPitch
+      beam.rotation.y = yaw
+      beam.rotation.x = pitch
       beam.material = railMat
       sg.addShadowCaster(beam, true)
 
-      # ガードレール支柱
       let post = createBox(cstring("post_" & $i), 0.3, 1.1, 0.3, scene)
       post.position = newVector3(gx, midY + 0.55, gz)
       post.material = postMat
 
     # 加速ブーストパネル
-    if i mod 20 == 10:
-      let pad = createBox(cstring("pad_" & $i), 6.0, 0.45, 8.0, scene)
-      pad.position = newVector3(midX, midY + 0.1, midZ)
-      pad.rotation.y = segYaw
-      pad.rotation.x = segPitch
+    if i mod 24 == 12:
+      let pad = createBox(cstring("pad_" & $i), 6.5, 0.55, 8.5, scene)
+      pad.position = newVector3(midX, midY + 0.05, midZ)
+      pad.rotation.y = yaw
+      pad.rotation.x = pitch
       pad.material = boostPadMat
       boostPads.add(newVector3(midX, midY, midZ))
 
+  # 3. コースの外側・内側に背景の山々を配置（コース上には絶対に置かない）
+  for gx in -11..11:
+    for gz in -11..11:
+      let wx = float(gx) * 32.0
+      let wz = float(gz) * 32.0
+      # コース中心線からの最短距離をチェックし、コースから 26m 以上離れた場所だけ山を盛る
+      var minD = 9999.0
+      for tn in track:
+        let d = sqrt((wx - tn.x)*(wx - tn.x) + (wz - tn.z)*(wz - tn.z))
+        if d < minD: minD = d
+      let h = getMountainHeight(wx, wz)
+      if minD > 26.0 and h > 1.0:
+        let hill = createBox(cstring("bgHill_" & $gx & "_" & $gz), 32.0, h, 32.0, scene)
+        hill.position = newVector3(wx, h * 0.5 - 0.2, wz)
+        hill.material = hillMat
+
   # スタートライン
-  let startY = getTerrainHeight(radiusX, 0.0)
-  let startLine = createBox("startLine", roadWidth, 0.45, 2.5, scene)
-  startLine.position = newVector3(radiusX, startY + 0.08, 0.0)
+  let startLine = createBox("startLine", roadWidth, 0.55, 2.5, scene)
+  startLine.position = newVector3(track[0].x, track[0].y + 0.05, track[0].z)
+  startLine.rotation.y = track[0].yaw
   startLine.material = startMat
 
   # 自機（Range Rover）：接地高さ 1.38
@@ -278,17 +285,17 @@ proc main() =
 
   var rivals: seq[RivalCar] = @[]
   let rivalConfigs = [
-    (startAngle: 0.05, speed: 0.0065, lane: -5.5),
-    (startAngle: 0.10, speed: 0.0061, lane: 4.5),
-    (startAngle: 0.16, speed: 0.0057, lane: 0.0),
-    (startAngle: 0.22, speed: 0.0060, lane: -3.0)
+    (startIdx: 3.0, speed: 0.14, lane: -5.5),
+    (startIdx: 6.0, speed: 0.13, lane: 4.5),
+    (startIdx: 9.0, speed: 0.12, lane: 0.0),
+    (startIdx: 12.0, speed: 0.125, lane: -3.0)
   ]
 
   for i, cfg in rivalConfigs:
     let rRoot = newTransformNode(cstring("rival_" & $i), scene)
     rivals.add(RivalCar(
       root: rRoot,
-      trackAngle: cfg.startAngle,
+      progress: cfg.startIdx,
       baseSpeed: cfg.speed,
       laneOffset: cfg.lane
     ))
@@ -309,12 +316,13 @@ proc main() =
         sg.addShadowCaster(cloned, true)
   )
 
-  # 車両ステータス
-  var carX = radiusX - 4.0
-  var carZ = -12.0
-  var carY = getTerrainHeight(carX, carZ)
+  # 車両初期位置（スタートラインの少し手前）
+  let startNode = track[trackSegments - 2]
+  var carX = startNode.x
+  var carY = startNode.y + 0.25
+  var carZ = startNode.z
   var carVy = 0.0
-  var carAngle = 0.0
+  var carAngle = startNode.yaw
   var velocity = 0.0
   var steerAngle = 0.0
   var driftCharge = 0
@@ -322,10 +330,10 @@ proc main() =
   var shakeTimer = 0
   var hitStopTimer = 0
   var takedowns = 0
+  var nearestIdx = trackSegments - 2
 
   var lap = 1
   var elapsedFrames = 0
-  var prevPlayerAngle = -0.08
   var debrisList: seq[Debris] = @[]
 
   let speedEl = document.getElementById("speedVal")
@@ -336,7 +344,6 @@ proc main() =
   rankEl.setAttribute("style", "position:absolute; top:20px; right:25px; color:#ffffff; background:rgba(0,0,0,0.65); padding:14px 24px; border-radius:12px; font-size:26px; font-weight:bold; pointer-events:none; text-align:right;")
   rankEl.innerHTML = "TAKEDOWNS: <span style='color:#ff5544;'>0</span> | ALT: <span id='altVal' style='color:#88ff88;'>0m</span><br><span style='font-size:13px; color:#66ddff;'>SPACE: ニトロ | SHIFT離す: ドリフトターボ | R: コース復帰</span>"
   document.body.appendChild(rankEl)
-  let altEl = document.getElementById("altVal")
 
   let bannerEl = document.createElement("div")
   bannerEl.setAttribute("style", "position:absolute; top:22%; left:50%; transform:translate(-50%,-50%); color:#ffaa00; font-size:46px; font-weight:900; text-shadow:3px 3px 10px #ff0000; pointer-events:none; display:none; letter-spacing:2px;")
@@ -360,7 +367,6 @@ proc main() =
       keys[ke.keyCode] = false
   )
 
-  # 火花散らしヘルパー
   proc spawnSparks(sx, sy, sz, baseVx, baseVz: float, count: int) =
     for p in 0..<count:
       let isSpark = (p mod 3 != 0)
@@ -393,20 +399,35 @@ proc main() =
       dec bannerTimer
       if bannerTimer == 0: bannerEl.style.display = "none"
 
-    # Rキーでコース中央へ復帰
+    # 最寄りのコースノードを探索（正確なコース位置・ガードレール判定用）
+    let prevIdx = nearestIdx
+    var minDist = 99999.0
+    for i in 0..<trackSegments:
+      let dx = carX - track[i].x
+      let dz = carZ - track[i].z
+      let d = dx*dx + dz*dz
+      if d < minDist:
+        minDist = d
+        nearestIdx = i
+
+    # ラップ判定（コース終盤から序盤へ跨いだとき）
+    if prevIdx > trackSegments - 15 and nearestIdx < 15:
+      inc lap
+      lapEl.innerText = cstring($lap)
+
+    # Rキーで最寄りコース中央へ即復帰
     if keys[82]:
-      let angleOnTrack = arctan2(carZ / radiusZ, carX / radiusX)
-      carX = cos(angleOnTrack) * radiusX + sin(angleOnTrack * 3.0) * 18.0
-      carZ = sin(angleOnTrack) * radiusZ
-      carY = getTerrainHeight(carX, carZ)
+      carX = track[nearestIdx].x
+      carY = track[nearestIdx].y + 0.25
+      carZ = track[nearestIdx].z
       carVy = 0.0
-      carAngle = arctan2(-sin(angleOnTrack) * radiusX, cos(angleOnTrack) * radiusZ)
+      carAngle = track[nearestIdx].yaw
       velocity = 0.0
 
     for pad in boostPads:
       let dx = carX - pad.x
       let dz = carZ - pad.z
-      if sqrt(dx*dx + dz*dz) < 6.0 and boostTimer < 30:
+      if sqrt(dx*dx + dz*dz) < 6.5 and boostTimer < 30:
         boostTimer = 50
         playBoostSound()
 
@@ -420,9 +441,9 @@ proc main() =
     let isRight = keys[68] or keys[39]
     let isDrifting = keys[16] and abs(velocity) > 0.4
 
-    # 坂道の勾配による重力影響（上り坂では少し負荷がかかり、下り坂では加速する！）
-    let pitch = getGroundPitch(carX, carZ, carAngle)
-    let slopeForce = sin(pitch) * 0.012 # 上り(pitch < 0)で減速、下り(pitch > 0)で加速
+    # 勾配による加減速
+    let curPitch = track[nearestIdx].pitch
+    let slopeForce = sin(curPitch) * 0.010
 
     if boostTimer > 0:
       velocity += 0.055
@@ -450,53 +471,43 @@ proc main() =
       let dir = if velocity >= 0: 1.0 else: -1.0
       carAngle += steerAngle * turnRate * dir * min(abs(velocity) * 2.2, 1.0)
 
-    var pVx = sin(carAngle) * velocity
-    var pVz = cos(carAngle) * velocity
+    let pVx = sin(carAngle) * velocity
+    let pVz = cos(carAngle) * velocity
     carX += pVx
     carZ += pVz
 
-    # ガードレールとの衝突判定（コース端のレールで火花を散らして弾き返される！）
-    var curPlayerAngle = arctan2(carZ / radiusZ, carX / radiusX)
-    if curPlayerAngle < 0.0: curPlayerAngle += 2.0 * PI
-    let trackCenterX = cos(curPlayerAngle) * radiusX + sin(curPlayerAngle * 3.0) * 18.0
-    let trackCenterZ = sin(curPlayerAngle) * radiusZ
-    let offX = carX - trackCenterX
-    let offZ = carZ - trackCenterZ
-    let distFromTrack = sqrt(offX * offX + offZ * offZ)
-    let railLimit = roadWidth * 0.5 - 1.2
+    # 正確なガードレール接触判定（最寄りコースノードの左右法線方向で判定）
+    let tn = track[nearestIdx]
+    let rightX = cos(tn.yaw)
+    let rightZ = -sin(tn.yaw)
+    let lateralOffset = (carX - tn.x) * rightX + (carZ - tn.z) * rightZ
+    let railLimit = roadWidth * 0.5 - 1.4
 
-    # コースのすぐ脇（ガードレールの位置）に接触したとき、激突していなければガードレールが受け止める
-    if distFromTrack > railLimit and distFromTrack < railLimit + 3.2 and abs(carY - getTerrainHeight(trackCenterX, trackCenterZ)) < 2.5:
-      let nx = offX / distFromTrack
-      let nz = offZ / distFromTrack
-      carX = trackCenterX + nx * railLimit
-      carZ = trackCenterZ + nz * railLimit
-      # ガードレールに沿って滑るように角度を少し補正＆火花！
-      velocity *= 0.94
-      if elapsedFrames mod 3 == 0 and abs(velocity) > 0.3:
-        spawnSparks(carX + nx * 1.2, carY, carZ + nz * 1.2, pVx, pVz, 3)
+    if abs(lateralOffset) > railLimit and abs(lateralOffset) < railLimit + 3.0 and abs(carY - (tn.y + 0.25)) < 2.2:
+      let sign = if lateralOffset > 0: 1.0 else: -1.0
+      let excess = abs(lateralOffset) - railLimit
+      carX -= rightX * sign * excess
+      carZ -= rightZ * sign * excess
+      velocity *= 0.95
+      if elapsedFrames mod 4 == 0 and abs(velocity) > 0.4:
+        spawnSparks(carX + rightX * sign * 1.2, carY, carZ + rightZ * sign * 1.2, pVx, pVz, 3)
 
-    # 地形の高さ追従とジャンプ物理（山頂から飛び出すと空中にジャンプする！）
-    let groundH = getTerrainHeight(carX, carZ)
-    if carY > groundH + 0.15:
-      # 空中ジャンプ中！重力で落下
+    # 路面高さ（コース上なら路面高さ、コース外なら地形高さ）
+    let onRoad = abs(lateralOffset) <= railLimit + 1.5
+    let targetGroundH = if onRoad: tn.y + 0.25 else: getMountainHeight(carX, carZ)
+
+    if carY > targetGroundH + 0.2:
       carVy -= 0.032
       carY += carVy
-      if carY <= groundH:
-        carY = groundH
+      if carY <= targetGroundH:
+        carY = targetGroundH
         carVy = 0.0
     else:
-      # 地面を走行中（坂道を登り切った瞬間の垂直速度を保持してジャンプ可能にする）
       let prevY = carY
-      carY = groundH
-      carVy = (carY - prevY) * 0.85
+      carY = targetGroundH
+      carVy = (carY - prevY) * 0.8
 
-    if prevPlayerAngle > 5.0 and curPlayerAngle < 1.0:
-      inc lap
-      lapEl.innerText = cstring($lap)
-    prevPlayerAngle = curPlayerAngle
-
-    # ライバルカー更新 ＆ 剛体物理クラッシュ（ガードレール越しに谷底へ吹き飛ばす！）
+    # ライバルカー更新 ＆ 剛体物理クラッシュ
     for i in 0..<rivals.len:
       if rivals[i].isWrecked:
         rivals[i].vy -= 0.038
@@ -511,8 +522,7 @@ proc main() =
         rivals[i].root.rotation.y += rivals[i].angVelY
         rivals[i].root.rotation.z += rivals[i].angVelZ
 
-        # 山の斜面・地面との反発・転がり計算
-        let rGroundH = getTerrainHeight(rivals[i].root.position.x, rivals[i].root.position.z)
+        let rGroundH = getMountainHeight(rivals[i].root.position.x, rivals[i].root.position.z)
         if rivals[i].root.position.y <= rGroundH:
           rivals[i].root.position.y = rGroundH
           if rivals[i].vy < -0.15:
@@ -532,32 +542,35 @@ proc main() =
         dec rivals[i].wreckTimer
         if rivals[i].wreckTimer <= 0:
           rivals[i].isWrecked = false
-          rivals[i].trackAngle = curPlayerAngle + 0.35
+          rivals[i].progress = float((nearestIdx + 12) mod trackSegments)
           rivals[i].root.rotation.x = 0.0
           rivals[i].root.rotation.z = 0.0
       else:
         let prevRx = rivals[i].root.position.x
         let prevRz = rivals[i].root.position.z
 
-        rivals[i].trackAngle += rivals[i].baseSpeed
-        let a = rivals[i].trackAngle
-        let nextA = a + 0.02
+        rivals[i].progress += rivals[i].baseSpeed
+        if rivals[i].progress >= float(trackSegments):
+          rivals[i].progress -= float(trackSegments)
 
-        let cx = cos(a) * radiusX + sin(a * 3.0) * 18.0
-        let cz = sin(a) * radiusZ
-        let ncx = cos(nextA) * radiusX + sin(nextA * 3.0) * 18.0
-        let ncz = sin(nextA) * radiusZ
-        let yaw = arctan2(ncx - cx, ncz - cz)
+        let idx0 = int(rivals[i].progress) mod trackSegments
+        let idx1 = (idx0 + 1) mod trackSegments
+        let frac = rivals[i].progress - float(int(rivals[i].progress))
+
+        let cx = track[idx0].x + (track[idx1].x - track[idx0].x) * frac
+        let cy = track[idx0].y + (track[idx1].y - track[idx0].y) * frac
+        let cz = track[idx0].z + (track[idx1].z - track[idx0].z) * frac
+        let yaw = track[idx0].yaw
 
         let rx = cx + cos(yaw) * rivals[i].laneOffset
         let rz = cz - sin(yaw) * rivals[i].laneOffset
-        let ry = getTerrainHeight(rx, rz)
+        let ry = cy + 0.25
 
         rivals[i].root.position.x = rx
         rivals[i].root.position.y = ry
         rivals[i].root.position.z = rz
         rivals[i].root.rotation.y = yaw
-        rivals[i].root.rotation.x = getGroundPitch(rx, rz, yaw)
+        rivals[i].root.rotation.x = track[idx0].pitch
 
         let rVx = rx - prevRx
         let rVz = rz - prevRz
@@ -579,7 +592,6 @@ proc main() =
             let restitution = 1.55
             rivals[i].vx = rVx + nx * impactSpeed * restitution + relVx * 0.40
             rivals[i].vz = rVz + nz * impactSpeed * restitution + relVz * 0.40
-            # ガードレールを飛び越えて谷底へ吹っ飛ぶ高さ成分
             rivals[i].vy = 0.35 + min(impactSpeed * 0.45, 0.55)
 
             let torque = nx * relVz - nz * relVx
@@ -613,7 +625,7 @@ proc main() =
       debrisList[k].mesh.rotation.x += debrisList[k].rx
       debrisList[k].mesh.rotation.z += debrisList[k].rz
 
-      let dGroundH = getTerrainHeight(debrisList[k].mesh.position.x, debrisList[k].mesh.position.z)
+      let dGroundH = getMountainHeight(debrisList[k].mesh.position.x, debrisList[k].mesh.position.z)
       if debrisList[k].mesh.position.y <= dGroundH + 0.1:
         debrisList[k].mesh.position.y = dGroundH + 0.1
         debrisList[k].vy = -debrisList[k].vy * 0.5
@@ -626,15 +638,13 @@ proc main() =
       else:
         inc k
 
-    # 自機の座標・向き・坂道の傾斜（ピッチ）を反映
     carRoot.position.x = carX
     carRoot.position.y = carY
     carRoot.position.z = carZ
     carRoot.rotation.y = carAngle
-    carRoot.rotation.x = pitch
+    carRoot.rotation.x = curPitch
     carHolder.rotation.y = (if isDrifting: steerAngle * 0.28 else: 0.0)
 
-    # HUD更新（速度・標高・時間）
     let kmh = int(abs(velocity) * 150.0)
     speedEl.innerText = cstring($kmh)
     let sec = float(elapsedFrames div 6) / 10.0
@@ -648,7 +658,6 @@ proc main() =
     let shakeX = if shakeTimer > 0: sin(float(shakeTimer) * 2.5) * 0.45 else: 0.0
     let shakeY = if shakeTimer > 0: cos(float(shakeTimer) * 3.1) * 0.35 else: 0.0
 
-    # カメラも坂道の高低差に合わせて追従
     camera.position.x = carX - sin(carAngle) * 15.0 + shakeX
     camera.position.z = carZ - cos(carAngle) * 15.0
     camera.position.y = carY + 3.8 + shakeY
