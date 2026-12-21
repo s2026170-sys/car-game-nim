@@ -146,7 +146,6 @@ proc main() =
       curb.rotation.y = segAngle
       curb.material = mat
 
-    # 8セグメントごとにコース脇の照明ポール（スピード感アップ）を配置
     if i mod 8 == 0:
       let poleOffset = roadWidth * 0.5 + 3.5
       let pole = createCylinder(cstring("pole_" & $i), 7.0, 0.25, 0.35, 8, scene)
@@ -154,7 +153,7 @@ proc main() =
       pole.material = pillarMat
       sg.addShadowCaster(pole, true)
 
-  # スタート・ゴールゲート（アーチ）
+  # スタート・ゴールゲート
   let startLine = createBox("startLine", roadWidth, 0.08, 2.5, scene)
   startLine.position = newVector3(radiusX, 0.04, 0.0)
   startLine.material = startMat
@@ -168,16 +167,16 @@ proc main() =
   let carRoot = newTransformNode("carRoot", scene)
   let carHolder = newTransformNode("carHolder", scene)
   carHolder.parent = carRoot
-  carHolder.position = newVector3(0.0, 0.65, 0.0)
+  carHolder.position = newVector3(0.0, 1.15, 0.0)
   carHolder.scaling = newVector3(1.5, 1.5, 1.5)
   carHolder.rotation.y = 0.0
 
   # ライバルカー3台の初期化
   var rivals: seq[RivalCar] = @[]
   let rivalConfigs = [
-    (startAngle: 0.04, speed: 0.0074, lane: -5.5), # イン側を走る速いライバル
-    (startAngle: 0.08, speed: 0.0069, lane: 4.5),  # アウト側を走る中堅ライバル
-    (startAngle: 0.12, speed: 0.0064, lane: 0.0)   # 中央を走るライバル
+    (startAngle: 0.04, speed: 0.0074, lane: -5.5),
+    (startAngle: 0.08, speed: 0.0069, lane: 4.5),
+    (startAngle: 0.12, speed: 0.0064, lane: 0.0)
   ]
 
   for i, cfg in rivalConfigs:
@@ -201,7 +200,7 @@ proc main() =
       for i in 0..<rivals.len:
         let rHolder = newTransformNode(cstring("rHolder_" & $i), scene)
         rHolder.parent = rivals[i].root
-        rHolder.position = newVector3(0.0, 0.65, 0.0)
+        rHolder.position = newVector3(0.0, 1.15, 0.0)
         rHolder.scaling = newVector3(1.5, 1.5, 1.5)
         rHolder.rotation.y = 0.0
 
@@ -209,7 +208,7 @@ proc main() =
         sg.addShadowCaster(cloned, true)
   )
 
-  # 車両の初期位置（4番グリッドからスタート！）
+  # 車両の初期位置（4番グリッドからスタート）
   var carX = radiusX - 4.0
   var carZ = -12.0
   var carAngle = 0.0
@@ -299,7 +298,6 @@ proc main() =
     var curPlayerAngle = arctan2(carZ / radiusZ, carX / radiusX)
     if curPlayerAngle < 0.0: curPlayerAngle += 2.0 * PI
 
-    # スタートライン（角度0付近）を順方向に跨いだらラップ加算
     if prevPlayerAngle > 5.0 and curPlayerAngle < 1.0:
       inc lap
       lapEl.innerText = cstring($lap)
@@ -313,7 +311,6 @@ proc main() =
     # ライバルカー3台の更新と接触判定
     var currentRank = 1
     for i in 0..<rivals.len:
-      # カーブや直線で少しペースが変化する人間らしいAI
       let speedVariation = 1.0 + sin(float(elapsedFrames) * 0.02 + float(i) * 2.0) * 0.08
       rivals[i].trackAngle += rivals[i].baseSpeed * speedVariation
       rivals[i].totalProgress = rivals[i].trackAngle
@@ -339,11 +336,9 @@ proc main() =
         carZ += (dz / dist) * push
         velocity *= 0.92
 
-      # 自分より前にいるライバルがいれば順位を下げる
       if rivals[i].totalProgress > playerTotalProgress:
         inc currentRank
 
-    # 順位表示の更新（1st, 2nd, 3rd, 4th）
     let rankStr = case currentRank
       of 1: "1st / 4"
       of 2: "2nd / 4"
@@ -356,7 +351,6 @@ proc main() =
     carRoot.rotation.y = carAngle
     carHolder.rotation.y = (if isDrifting: steerAngle * 0.22 else: 0.0)
 
-    # HUD更新
     let kmh = int(abs(velocity) * 140.0)
     speedEl.innerText = cstring($kmh)
     let sec = float(elapsedFrames div 6) / 10.0
