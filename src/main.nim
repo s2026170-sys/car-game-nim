@@ -75,7 +75,7 @@ proc main() =
 
   scene.clearColor = newColor4(0.45, 0.72, 0.95, 1.0)
 
-  let camera = newFreeCamera("cam", newVector3(0, 3.4, -11.5), scene)
+  let camera = newFreeCamera("cam", newVector3(0, 3.8, -15.5), scene)
   let hemiLight = newHemisphericLight("hemi", newVector3(0, 1, 0), scene)
   hemiLight.intensity = 0.8
 
@@ -163,11 +163,11 @@ proc main() =
   gateTop.material = curbRed
   sg.addShadowCaster(gateTop, true)
 
-  # 自機（Range Rover）
+  # 自機（Range Rover）：埋まりゼロの完璧な接地高さ 1.38 に調整
   let carRoot = newTransformNode("carRoot", scene)
   let carHolder = newTransformNode("carHolder", scene)
   carHolder.parent = carRoot
-  carHolder.position = newVector3(0.0, 1.15, 0.0)
+  carHolder.position = newVector3(0.0, 1.38, 0.0)
   carHolder.scaling = newVector3(1.5, 1.5, 1.5)
   carHolder.rotation.y = 0.0
 
@@ -200,7 +200,7 @@ proc main() =
       for i in 0..<rivals.len:
         let rHolder = newTransformNode(cstring("rHolder_" & $i), scene)
         rHolder.parent = rivals[i].root
-        rHolder.position = newVector3(0.0, 1.15, 0.0)
+        rHolder.position = newVector3(0.0, 1.38, 0.0)
         rHolder.scaling = newVector3(1.5, 1.5, 1.5)
         rHolder.rotation.y = 0.0
 
@@ -356,10 +356,10 @@ proc main() =
     let sec = float(elapsedFrames div 6) / 10.0
     timeEl.innerText = cstring($sec)
 
-    # 地上スレスレの迫力あるレーシングカメラ（見下ろし角度を低く調整）
-    camera.position.x = carX - sin(carAngle) * 11.5
-    camera.position.z = carZ - cos(carAngle) * 11.5
-    camera.position.y = 3.4
+    # ローアングルのまま少し後ろへ引いて、自機全体と左右のコース幅が広く見えるベストバランスに調整
+    camera.position.x = carX - sin(carAngle) * 15.5
+    camera.position.z = carZ - cos(carAngle) * 15.5
+    camera.position.y = 3.8
     camera.setTarget(newVector3(carX + sin(carAngle) * 14.0, 2.0, carZ + cos(carAngle) * 14.0))
 
     scene.render()
